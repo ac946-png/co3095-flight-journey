@@ -14,10 +14,13 @@ EMAIL_PATTERN = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._%+-]*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}"
 )
 DOB_PATTERN = re.compile(r"\d{2}-\d{2}-\d{4}")
+PHONE_PATTERN = re.compile(r"\+?[0-9 \-()]+")
 MIN_PASSWORD_LENGTH = 8
 MIN_AGE = 16
 MAX_FAILED_ATTEMPTS = 3
 LOCKOUT_MINUTES = 15
+MIN_PHONE_DIGITS = 10
+MAX_PHONE_DIGITS = 15
 
 
 class AuthService:
@@ -291,6 +294,121 @@ class AuthService:
                 "first_name": matched_user.get("first_name"),
                 "last_name": matched_user.get("last_name"),
                 "email": matched_user.get("email"),
+                "role": matched_user.get("role"),
+                "loyalty_account_id": matched_user.get("loyalty_account_id"),
+                "date_of_birth": matched_user.get("date_of_birth"),
+            },
+        }
+
+    def update_profile(
+            self,
+            user_id: str,
+            first_name: Optional[str] = None,
+            last_name: Optional[str] = None,
+            email: Optional[str] = None,
+            phone_number: Optional[str] = None,
+    ) -> dict:
+        """This updates a user's name, email, and phone number within the JSON store."""
+        # 1.This checks that a user ID and at least one field were provided
+        cleaned_user_id = user_id.strip() if isinstance(user_id, str) else ""
+        if not cleaned_user_id:
+            return {"success": False, "error": "User ID is required."}
+
+        if (
+                first_name is None
+                and last_name is None
+                and email is None
+                and phone_number is None
+        ):
+            return {"success": False, "error": "Provide at least one field to update."}
+
+        # 2. This loads users and finds the matching accounts
+        try:
+            users = self._load_users()
+        except json.JSONDecodeError:
+            return {"success": False, "error": "User store contains invalid JSON."}
+        except ValueError as err:
+            return {"success": False, "error": str(err)}
+
+        matched_user = None
+        for existing_user in users:
+            if not isinstance(existing_user, dict):
+                continue
+            existing_id = existing_user.get("user_id", "")
+            if isinstance(existing_id, str) and existing_id.strip() == cleaned_user_id:
+                matched_user = existing_user
+                break
+
+        if matched_user is None:
+            return {"success": False, "error": "User not found."}
+
+        # 3. This validates each field before changing anything on the account
+        new_first_name = None
+        if first_name is not None:
+            new_first_name = first_name.strip() if isinstance(first_name, str) else ""
+            if not new_first_name:
+                return {"success": False, "error": "First name cannot be empty."}
+
+        new_last_name = None
+        if last_name is not None:
+            new_last_name = last_name.strip() if isinstance(last_name, str) else ""
+            if not new_last_name:
+                return {"success": False, "error": "Last name cannot be empty."}
+
+        new_email = None
+        if email is not None:
+            new_email = email.strip().lower() if isinstance(email, str) else ""
+            if (
+                    not EMAIL_PATTERN.fullmatch(new_email)
+                    or ".." in new_email
+                    or ".@" in new_email
+            ):
+                return {"success": False, "error": "Invalid email format."}
+
+            # This rejects the email only if a different user already owns it
+            for existing_user in users:
+                if not isinstance(existing_user, dict) or existing_user is matched_user:
+                    continue
+                existing_email = existing_user.get("email", "")
+                if isinstance(existing_email, str) and existing_email.strip().lower() == new_email:
+                    return {
+                        "success": False,
+                        "error": "An account with this email already exists.",
+                    }
+
+        new_phone = None
+        if phone_number is not None:
+            new_phone = phone_number.strip() if isinstance(phone_number, str) else ""
+            if not PHONE_PATTERN.fullmatch(new_phone):
+                return {"success": False, "error": "Invalid phone number format."}
+
+            digits_only = "".join(char for char in new_phone if char.isdigit())
+            if not (MIN_PHONE_DIGITS <= len(digits_only) <= MAX_PHONE_DIGITS):
+                return {
+                    "success": False,
+                    "error": f"Phone number must contain between {MIN_PHONE_DIGITS} and {MAX_PHONE_DIGITS} digits.",
+                }
+
+        # 4. This saves the validated updates to the JSON store
+        if new_first_name is not None:
+            matched_user["first_name"] = new_first_name
+        if new_last_name is not None:
+            matched_user["last_name"] = new_last_name
+        if new_email is not None:
+            matched_user["email"] = new_email
+        if new_phone is not None:
+            matched_user["phone_number"] = new_phone
+
+        self._save_users(users)
+
+        return {
+            "success": True,
+            "user": {
+                "user_id": matched_user.get("user_id"),
+                "first_name": matched_user.get("first_name"),
+                "last_name": matched_user.get("last_name"),
+                "email": matched_user.get("email"),
+                "phone_number": matched_user.get("phone_number"),
                 "role": matched_user.get("role"),
                 "loyalty_account_id": matched_user.get("loyalty_account_id"),
                 "date_of_birth": matched_user.get("date_of_birth"),

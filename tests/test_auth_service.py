@@ -285,5 +285,170 @@ class TestAuthServiceLogin(unittest.TestCase):
         self.assertFalse(result["success"])
 
 
+class TestAuthServiceUpdateProfile(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.store_path = os.path.join(self.temp_dir.name, "users.json")
+        self.auth = AuthService(store_path=self.store_path)
+        self.today = date(2026, 12, 21)
+
+        alice = User(
+            user_id="",
+            first_name="Alice",
+            last_name="Smith",
+            email="alice@example.com",
+            password_hash="",
+        )
+        bob = User(
+            user_id="",
+            first_name="Bob",
+            last_name="Brown",
+            email="bob@example.com",
+            password_hash="",
+        )
+        self.alice_id = self.auth.register_user(
+            alice, "Pass1234", "15-06-2005", today=self.today
+        )["user"]["user_id"]
+        self.bob_id = self.auth.register_user(
+            bob, "Pass1234", "20-08-2004", today=self.today
+        )["user"]["user_id"]
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _load_saved_users(self):
+        with open(self.store_path, "r", encoding="utf-8") as file:
+            return json.load(file)
+
+    def test_valid_update_saves_changes_to_json(self):
+        result = self.auth.update_profile(
+            self.alice_id,
+            first_name="  Alicia ",
+            last_name=" Jones  ",
+            email="  Alicia.Jones@Example.COM ",
+            phone_number=" +44 7700 900123 ",
+        )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["user"]["first_name"], "Alicia")
+        self.assertEqual(result["user"]["last_name"], "Jones")
+        self.assertEqual(result["user"]["email"], "alicia.jones@example.com")
+        self.assertEqual(result["user"]["phone_number"], "+44 7700 900123")
+        self.assertNotIn("password_hash", result["user"])
+        self.assertNotIn("password_salt", result["user"])
+
+        saved_alice = self._load_saved_users()[0]
+        self.assertEqual(saved_alice["first_name"], "Alicia")
+        self.assertEqual(saved_alice["last_name"], "Jones")
+        self.assertEqual(saved_alice["email"], "alicia.jones@example.com")
+        self.assertEqual(saved_alice["phone_number"], "+44 7700 900123")
+
+        # This makes sure that login works with the updated email
+        self.assertTrue(self.auth.login("alicia.jones@example.com", "Pass1234")["success"])
+
+    def test_allows_keeping_own_email_when_updating_other_fields(self):
+        result = self.auth.update_profile(
+            self.alice_id,
+            email="ALICE@Example.com",
+            phone_number="07700900123",
+        )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["user"]["email"], "alice@example.com")
+        self.assertEqual(self._load_saved_users()[0]["phone_number"], "07700900123")
+
+    def test_partial_update_only_changes_given_fields(self):
+        result = self.auth.update_profile(self.alice_id, phone_number="07700 900456")
+
+        self.assertTrue(result["success"])
+        saved_alice = self._load_saved_users()[0]
+        self.assertEqual(saved_alice["first_name"], "Alice")
+        self.assertEqual(saved_alice["last_name"], "Smith")
+        self.assertEqual(saved_alice["email"], "alice@example.com")
+        self.assertEqual(saved_alice["phone_number"], "07700 900456")
+
+    def test_rejects_duplicate_email_used_by_another_account(self):
+        result = self.auth.update_profile(
+            self.alice_id,
+            first_name="Alicia",
+            email="BOB@Example.com",
+        )
+
+        self.assertFalse(result["success"])
+        self.assertIn("already exists", result["error"].lower())
+
+        # Nothing should change if the update fails
+        saved_alice = self._load_saved_users()[0]
+        self.assertEqual(saved_alice["first_name"], "Alice")
+        self.assertEqual(saved_alice["email"], "alice@example.com")
+
+    def test_rejects_invalid_names(self):
+        for bad_name in ["", "   "]:
+            with self.subTest(first_name=bad_name):
+                result = self.auth.update_profile(self.alice_id, first_name=bad_name)
+                self.assertFalse(result["success"])
+            with self.subTest(last_name=bad_name):
+                result = self.auth.update_profile(self.alice_id, last_name=bad_name)
+                self.assertFalse(result["success"])
+
+    def test_rejects_invalid_email_formats(self):
+        bad_emails = [
+            "",
+            "bad-email",
+            "a@b.c",
+            "a..b@example.com",
+            "a.@example.com",
+        ]
+        for bad_email in bad_emails:
+            with self.subTest(email=bad_email):
+                result = self.auth.update_profile(self.alice_id, email=bad_email)
+                self.assertFalse(result["success"])
+
+    def test_rejects_invalid_phone_numbers(self):
+        bad_phones = [
+            "",
+            "   ",
+            "12345",             # too short
+            "1234567890123456",  # too long
+            "07700abc123",       # contains letters
+            "++447700900123",    # double plus sign
+            "07700+900123",      # plus sign not at the start
+            "() - ",             # no digits
+        ]
+        for bad_phone in bad_phones:
+            with self.subTest(phone=bad_phone):
+                result = self.auth.update_profile(self.alice_id, phone_number=bad_phone)
+                self.assertFalse(result["success"])
+
+    def test_accepts_common_phone_formats(self):
+        valid_phones = [
+            "07700900123",
+            "07700 900123",
+            "+44 7700 900123",
+            "(020) 7946 0958",
+            "+44-20-7946-0958",
+        ]
+        for phone in valid_phones:
+            with self.subTest(phone=phone):
+                result = self.auth.update_profile(self.alice_id, phone_number=phone)
+                self.assertTrue(result["success"])
+
+    def test_rejects_unknown_or_blank_user_id(self):
+        self.assertFalse(self.auth.update_profile("USR-9999", first_name="New")["success"])
+        self.assertFalse(self.auth.update_profile("", first_name="New")["success"])
+        self.assertFalse(self.auth.update_profile("   ", first_name="New")["success"])
+
+    def test_rejects_when_no_fields_provided(self):
+        result = self.auth.update_profile(self.alice_id)
+        self.assertFalse(result["success"])
+
+    def test_update_profile_rejects_corrupt_json_store(self):
+        with open(self.store_path, "w", encoding="utf-8") as file:
+            file.write("{not valid json")
+
+        result = self.auth.update_profile(self.alice_id, first_name="Alicia")
+        self.assertFalse(result["success"])
+
+
 if __name__ == "__main__":
     unittest.main()
