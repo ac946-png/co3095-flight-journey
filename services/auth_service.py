@@ -1,10 +1,11 @@
 import hashlib
+import hmac
 import json
 import os
 import re
 import secrets
 from dataclasses import asdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 from models.user import User
@@ -15,6 +16,8 @@ EMAIL_PATTERN = re.compile(
 DOB_PATTERN = re.compile(r"\d{2}-\d{2}-\d{4}")
 MIN_PASSWORD_LENGTH = 8
 MIN_AGE = 16
+MAX_FAILED_ATTEMPTS = 3
+LOCKOUT_MINUTES = 15
 
 
 class AuthService:
@@ -181,9 +184,118 @@ class AuthService:
             },
         }
 
-    def login(self, email, password):
-        """Authenticate a user."""
-        pass
+    def login(
+            self,
+            email: str,
+            password: str,
+            now: Optional[datetime] = None,
+    ) -> dict:
+        """This authenticates a user and locks the account after 3 failed attempts."""
+        # 1. Checks that email and password are not just left blank
+        cleaned_email = email.strip().lower() if isinstance(email, str) else ""
+        if not cleaned_email or not isinstance(password, str) or not password:
+            return {"success": False, "error": "Email and password are required."}
+
+        # 2. Loads the users from the JSON store
+        try:
+            users = self._load_users()
+        except json.JSONDecodeError:
+            return {"success": False, "error": "User store contains invalid JSON."}
+        except ValueError as err:
+            return {"success": False, "error": str(err)}
+
+        # 3. Finds the matching accounts (unknown accounts end up getting its own message)
+        matched_user = None
+        for existing_user in users:
+            if not isinstance(existing_user, dict):
+                continue
+            existing_email = existing_user.get("email", "")
+            if isinstance(existing_email, str) and existing_email.strip().lower() == cleaned_email:
+                matched_user = existing_user
+                break
+
+        if matched_user is None:
+            return {"success": False, "error": "No account found with that email."}
+
+        # 4. Checks if the account is currently locked (this will be a different message from unknown email)
+        current_time = now if now is not None else datetime.now()
+        lock_expired = False
+        locked_until_str = matched_user.get("locked_until")
+        if isinstance(locked_until_str, str) and locked_until_str:
+            try:
+                locked_until = datetime.fromisoformat(locked_until_str)
+            except ValueError:
+                locked_until = None
+
+            if locked_until is not None:
+                if current_time < locked_until:
+                    return {
+                        "success": False,
+                        "error": "Account is locked due to too many failed attempts. Please try again later.",
+                    }
+                # Lockout has expired, so reset it before checking the password
+                matched_user["failed_attempts"] = 0
+                matched_user["locked_until"] = None
+                lock_expired = True
+
+        # 5. Hashing the entered password with the saved salt and compare safely
+        salt = matched_user.get("password_salt", "")
+        stored_hash = matched_user.get("password_hash", "")
+        if not isinstance(salt, str) or not isinstance(stored_hash, str) or not salt or not stored_hash:
+            return {"success": False, "error": "Account credentials are invalid or corrupted."}
+
+        attempted_hash = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            salt.encode("utf-8"),
+            100_000,
+        ).hex()
+
+        if not hmac.compare_digest(attempted_hash, stored_hash):
+            failed_attempts = matched_user.get("failed_attempts", 0)
+            if not isinstance(failed_attempts, int) or failed_attempts < 0:
+                failed_attempts = 0
+            failed_attempts += 1
+            matched_user["failed_attempts"] = failed_attempts
+
+            if failed_attempts >= MAX_FAILED_ATTEMPTS:
+                unlock_time = current_time + timedelta(minutes=LOCKOUT_MINUTES)
+                matched_user["locked_until"] = unlock_time.isoformat()
+                self._save_users(users)
+                return {
+                    "success": False,
+                    "error": f"Account locked for {LOCKOUT_MINUTES} minutes after {MAX_FAILED_ATTEMPTS} failed attempts.",
+                }
+
+            self._save_users(users)
+            remaining = MAX_FAILED_ATTEMPTS - failed_attempts
+            return {
+                "success": False,
+                "error": f"Incorrect password. {remaining} attempt(s) remaining before lockout.",
+            }
+
+        # 6. Reset the failed attempts/lockout on a successful login and return user information
+        if (
+                lock_expired
+                or matched_user.get("failed_attempts", 0) != 0
+                or matched_user.get("locked_until") is not None
+        ):
+            matched_user["failed_attempts"] = 0
+            matched_user["locked_until"] = None
+            self._save_users(users)
+
+        return {
+            "success": True,
+            "user": {
+                "user_id": matched_user.get("user_id"),
+                "first_name": matched_user.get("first_name"),
+                "last_name": matched_user.get("last_name"),
+                "email": matched_user.get("email"),
+                "role": matched_user.get("role"),
+                "loyalty_account_id": matched_user.get("loyalty_account_id"),
+                "date_of_birth": matched_user.get("date_of_birth"),
+            },
+        }
 
     def logout(self, user_id):
         """Log out a user."""
