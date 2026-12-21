@@ -1,0 +1,15 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# IntelliJ IDEA
+.idea/
+*.iml
+out/
+
+# OS junk
+.DS_Store
+Thumbs.db
