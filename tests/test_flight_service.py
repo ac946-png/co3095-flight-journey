@@ -2,8 +2,9 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 
+from models.flight import Flight
 from services.flight_service import FlightService
 
 
@@ -18,9 +19,27 @@ def flight_record(flight_id, origin="LHR", destination="JFK",
         "price": 300.0,
         "seat_capacity": 100,
         "seats_available": 50,
+        "airline": "British Airways",
+        "stops": 0,
     }
     record.update(extra)
     return record
+
+
+def make_flight(flight_id, price=100.0, hour=9, minute=0, hours=2, airline="British Airways", stops=0):
+    departure = datetime(2027, 1, 10, hour, minute)
+    return Flight(
+        flight_id=flight_id,
+        origin="LHR",
+        destination="JFK",
+        departure_time=departure,
+        arrival_time=departure + timedelta(hours=hours),
+        price=price,
+        seat_capacity=100,
+        seats_available=50,
+        airline=airline,
+        stops=stops,
+    )
 
 
 def ids(flights):
@@ -120,6 +139,73 @@ class TestSearchFlights(unittest.TestCase):
         with open(self.store_path, "w", encoding="utf-8") as file:
             file.write("{not valid json")
         self.assertIn("invalid JSON", self.search()["error"])
+
+
+class TestFilterFlights(unittest.TestCase):
+    def setUp(self):
+        self.service = FlightService()
+        self.flights = [
+            make_flight("A", price=100, hour=6, stops=0, airline="British Airways"),
+            make_flight("B", price=200, hour=12, stops=1, airline="Delta"),
+            make_flight("C", price=300, hour=18, stops=2, airline="Delta"),
+        ]
+
+    def test_each_filter_with_inclusive_limits(self):
+        cases = [
+            ({"min_price": 200}, ["B", "C"]),
+            ({"max_price": 200}, ["A", "B"]),
+            ({"min_price": 200, "max_price": 200}, ["B"]),
+            ({"max_stops": 0}, ["A"]),
+            ({"max_stops": 1}, ["A", "B"]),
+            ({"airline": " delta "}, ["B", "C"]),
+            ({"earliest_departure": "12:00"}, ["B", "C"]),
+            ({"latest_departure": "12:00"}, ["A", "B"]),
+        ]
+        for filters, expected in cases:
+            with self.subTest(filters=filters):
+                result = self.service.filter_flights(self.flights, **filters)
+                self.assertTrue(result["success"])
+                self.assertEqual(ids(result["flights"]), expected)
+
+    def test_filters_can_be_combined(self):
+        result = self.service.filter_flights(
+            self.flights, min_price=150, max_price=350, max_stops=1,
+            airline="Delta", earliest_departure="10:00", latest_departure="20:00",
+        )
+        self.assertEqual(ids(result["flights"]), ["B"])
+
+    def test_clearing_filters_restores_all_results(self):
+        self.assertEqual(
+            ids(self.service.filter_flights(self.flights, max_price=100)["flights"]), ["A"]
+        )
+        self.assertEqual(ids(self.service.filter_flights(self.flights)["flights"]), ["A", "B", "C"])
+
+    def test_message_when_nothing_matches(self):
+        result = self.service.filter_flights(self.flights, airline="Ryanair")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["flights"], [])
+        self.assertIn("No flights match", result["message"])
+
+    def test_rejects_invalid_filters(self):
+        bad_filters = [
+            {"min_price": 300, "max_price": 200},
+            {"min_price": -1},
+            {"max_price": -0.01},
+            {"min_price": "100"},
+            {"max_price": float("nan")},
+            {"max_price": True},
+            {"max_stops": -1},
+            {"max_stops": 1.5},
+            {"airline": "  "},
+            {"earliest_departure": "25:00"},
+            {"latest_departure": "9am"},
+            {"earliest_departure": "18:00", "latest_departure": "06:00"},
+        ]
+        for filters in bad_filters:
+            with self.subTest(filters=filters):
+                result = self.service.filter_flights(self.flights, **filters)
+                self.assertFalse(result["success"])
+                self.assertTrue(result["error"])
 
 
 if __name__ == "__main__":

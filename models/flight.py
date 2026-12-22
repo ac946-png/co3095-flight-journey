@@ -13,6 +13,8 @@ class Flight:
     seat_capacity: int
     seats_available: int
     travel_class: str = "Economy"
+    airline: str = ""
+    stops: int = 0
 
     def is_available(self, passenger_count: int) -> bool:
         """Check whether enough seats are available."""

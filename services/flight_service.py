@@ -1,13 +1,15 @@
 import json
+import math
 import os
 import re
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import List, Optional
 
 from models.flight import Flight
 
 AIRPORT_CODE_PATTERN = re.compile(r"[A-Z]{3}")
 DATE_PATTERN = re.compile(r"\d{2}-\d{2}-\d{4}")
+TIME_PATTERN = re.compile(r"\d{2}:\d{2}")
 
 
 class FlightService:
@@ -55,6 +57,17 @@ class FlightService:
             return None
         try:
             return datetime.strptime(text, "%d-%m-%Y").date()
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _parse_time(value) -> Optional[time]:
+        """Parse an HH:MM time, returning None if it is invalid."""
+        text = value.strip() if isinstance(value, str) else ""
+        if not TIME_PATTERN.fullmatch(text):
+            return None
+        try:
+            return datetime.strptime(text, "%H:%M").time()
         except ValueError:
             return None
 
@@ -158,6 +171,96 @@ class FlightService:
             "outbound_flights": outbound_flights,
             "return_flights": return_flights,
             "message": " ".join(messages),
+        }
+
+    def filter_flights(
+            self,
+            flights: List[Flight],
+            min_price: Optional[float] = None,
+            max_price: Optional[float] = None,
+            max_stops: Optional[int] = None,
+            airline: Optional[str] = None,
+            earliest_departure: Optional[str] = None,
+            latest_departure: Optional[str] = None,
+    ) -> dict:
+        """Filter search results by any combination of filters.
+
+        All limits are inclusive and departure times use HH:MM. The given list
+        is never changed, so filtering it again with no filters set restores
+        all results.
+        """
+        # 1. Validating the price range
+        for price in (min_price, max_price):
+            if price is None:
+                continue
+            if (
+                    isinstance(price, bool)
+                    or not isinstance(price, (int, float))
+                    or not math.isfinite(price)
+            ):
+                return {"success": False, "error": "Price must be a number."}
+            if price < 0:
+                return {"success": False, "error": "Price cannot be negative."}
+        if min_price is not None and max_price is not None and min_price > max_price:
+            return {
+                "success": False,
+                "error": "Minimum price cannot be greater than maximum price.",
+            }
+
+        # 2. Validating the number of stops and the airline
+        if max_stops is not None and (
+                isinstance(max_stops, bool) or not isinstance(max_stops, int) or max_stops < 0
+        ):
+            return {
+                "success": False,
+                "error": "Number of stops must be a whole number of 0 or more.",
+            }
+
+        airline_name = None
+        if airline is not None:
+            airline_name = airline.strip().lower() if isinstance(airline, str) else ""
+            if not airline_name:
+                return {"success": False, "error": "Airline cannot be empty."}
+
+        # 3. Validating the departure time range
+        earliest = latest = None
+        if earliest_departure is not None:
+            earliest = self._parse_time(earliest_departure)
+            if earliest is None:
+                return {"success": False, "error": "Earliest departure must be in HH:MM format."}
+        if latest_departure is not None:
+            latest = self._parse_time(latest_departure)
+            if latest is None:
+                return {"success": False, "error": "Latest departure must be in HH:MM format."}
+        if earliest is not None and latest is not None and earliest > latest:
+            return {
+                "success": False,
+                "error": "Earliest departure cannot be after latest departure.",
+            }
+
+        # 4. Keeping the flights that pass every filter that was set
+        matches = []
+        for flight in flights:
+            # Seconds are dropped so that a 10:00 limit includes all of 10:00
+            departure = flight.departure_time.time().replace(second=0, microsecond=0)
+            if min_price is not None and flight.price < min_price:
+                continue
+            if max_price is not None and flight.price > max_price:
+                continue
+            if max_stops is not None and flight.stops > max_stops:
+                continue
+            if airline_name is not None and flight.airline.strip().lower() != airline_name:
+                continue
+            if earliest is not None and departure < earliest:
+                continue
+            if latest is not None and departure > latest:
+                continue
+            matches.append(flight)
+
+        return {
+            "success": True,
+            "flights": matches,
+            "message": "" if matches else "No flights match the selected filters.",
         }
 
     def get_flight(self, flight_id):
