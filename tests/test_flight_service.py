@@ -77,6 +77,7 @@ class TestSearchFlights(unittest.TestCase):
         self.assertEqual(ids(result["outbound_flights"]), ["OUT"])
         self.assertEqual(result["return_flights"], [])
         self.assertEqual(result["message"], "")
+        self.assertEqual(result["outbound_flights"][0].duration, timedelta(hours=8))
 
     def test_return_search_finds_both_directions(self):
         result = self.search(return_date="15-01-2027")
@@ -206,6 +207,45 @@ class TestFilterFlights(unittest.TestCase):
                 result = self.service.filter_flights(self.flights, **filters)
                 self.assertFalse(result["success"])
                 self.assertTrue(result["error"])
+
+
+class TestSortFlights(unittest.TestCase):
+    def setUp(self):
+        self.service = FlightService()
+        # LATE and EARLY tie on both price and duration
+        self.flights = [
+            make_flight("LATE", price=200, hour=15, hours=3),
+            make_flight("CHEAP", price=100, hour=12, hours=5),
+            make_flight("EARLY", price=200, hour=7, hours=3),
+            make_flight("DEAR", price=300, hour=10, hours=1),
+        ]
+
+    def test_sorts_in_both_directions_with_ties_by_departure(self):
+        cases = [
+            ("price", False, ["CHEAP", "EARLY", "LATE", "DEAR"]),
+            ("price", True, ["DEAR", "EARLY", "LATE", "CHEAP"]),
+            ("duration", False, ["DEAR", "EARLY", "LATE", "CHEAP"]),
+            ("duration", True, ["CHEAP", "EARLY", "LATE", "DEAR"]),
+            ("departure_time", False, ["EARLY", "DEAR", "CHEAP", "LATE"]),
+            ("departure_time", True, ["LATE", "CHEAP", "DEAR", "EARLY"]),
+        ]
+        for sort_by, descending, expected in cases:
+            with self.subTest(sort_by=sort_by, descending=descending):
+                result = self.service.sort_flights(self.flights, sort_by, descending)
+                self.assertTrue(result["success"])
+                self.assertEqual(ids(result["flights"]), expected)
+
+    def test_does_not_change_the_given_list(self):
+        self.service.sort_flights(self.flights, "price")
+        self.assertEqual(ids(self.flights), ["LATE", "CHEAP", "EARLY", "DEAR"])
+
+    def test_empty_results_can_be_sorted(self):
+        self.assertEqual(self.service.sort_flights([], "price")["flights"], [])
+
+    def test_rejects_invalid_sort_keys(self):
+        for sort_by in ["", "airline", None, 1]:
+            with self.subTest(sort_by=sort_by):
+                self.assertFalse(self.service.sort_flights(self.flights, sort_by)["success"])
 
 
 if __name__ == "__main__":

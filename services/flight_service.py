@@ -10,6 +10,11 @@ from models.flight import Flight
 AIRPORT_CODE_PATTERN = re.compile(r"[A-Z]{3}")
 DATE_PATTERN = re.compile(r"\d{2}-\d{2}-\d{4}")
 TIME_PATTERN = re.compile(r"\d{2}:\d{2}")
+SORT_KEYS = {
+    "price": lambda flight: flight.price,
+    "duration": lambda flight: flight.duration,
+    "departure_time": lambda flight: flight.departure_time,
+}
 
 
 class FlightService:
@@ -261,6 +266,30 @@ class FlightService:
             "success": True,
             "flights": matches,
             "message": "" if matches else "No flights match the selected filters.",
+        }
+
+    def sort_flights(
+            self,
+            flights: List[Flight],
+            sort_by: str = "price",
+            descending: bool = False,
+    ) -> dict:
+        """Sort search results by price, duration or departure_time.
+
+        Ties are always broken by earliest departure, in either direction.
+        """
+        sort_key = sort_by.strip().lower() if isinstance(sort_by, str) else ""
+        if sort_key not in SORT_KEYS:
+            return {
+                "success": False,
+                "error": f"Sort key must be one of: {', '.join(SORT_KEYS)}.",
+            }
+
+        # Sorting is stable, so sorting by departure first settles the ties
+        by_departure = sorted(flights, key=SORT_KEYS["departure_time"])
+        return {
+            "success": True,
+            "flights": sorted(by_departure, key=SORT_KEYS[sort_key], reverse=descending),
         }
 
     def get_flight(self, flight_id):
