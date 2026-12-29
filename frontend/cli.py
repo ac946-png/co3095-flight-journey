@@ -1,28 +1,195 @@
+from typing import Optional, Union
+
+from models.user import User
 from services.booking_service import BookingService
 from services.connection_service import ConnectionService
 from services.flight_service import FlightService
+from services.permission_service import PermissionService
 
 
 class FlightJourneyCLI:
-    """Text-based interface for the Flight Journey application."""
+    """Text based interface for the Flight Journey application."""
 
-    def __init__(self):
+    def __init__(
+            self,
+            current_user: Optional[Union[User, dict]] = None,
+            permission_service: Optional[PermissionService] = None,
+    ):
         self.running = True
+        self.current_user = current_user
+        self.permission_service = (
+            permission_service if permission_service is not None else PermissionService()
+        )
+
+    def _current_user_id(self) -> str:
+        """Returning the current user's ID, or an empty string if not logged in."""
+        if isinstance(self.current_user, User):
+            return self.current_user.user_id.strip()
+        if isinstance(self.current_user, dict):
+            value = self.current_user.get("user_id", "")
+            return value.strip() if isinstance(value, str) else ""
+        return ""
+
+    def _check_admin(self) -> bool:
+        """Verifying that the current user has the admin role."""
+        result = self.permission_service.require_admin(self.current_user)
+        if not result["success"]:
+            print(result["error"])
+            return False
+        return True
+
+    def _check_permission(self, permission: str) -> bool:
+        """Verifying that the current user has the required permissions."""
+        result = self.permission_service.check_permission(self.current_user, permission)
+        if not result["success"]:
+            print(result["error"])
+            return False
+        return True
 
     def display_main_menu(self):
-        """Display the main application menu."""
-        pass
+        """Displaying the main application menu."""
+        print("\n=== Flight Journey ===")
+        print("1. Register")
+        print("2. Login")
+        print("3. Search flights")
+        print("4. Create booking")
+        print("5. View bookings")
+        print("6. Cancel booking")
+        if self.permission_service.can_access_admin_menu(self.current_user):
+            print("7. Admin menu")
+        print("0. Exit")
 
-    def handle_main_menu(self):
-        """Process user's main menu selection."""
-        pass
+    def handle_main_menu(self, choice: Optional[str] = None) -> bool:
+        """Processing user's main menu selection."""
+        selected = (
+            input("Select an option: ").strip()
+            if choice is None
+            else str(choice).strip()
+        )
+        actions = {
+            "1": self.register_user,
+            "2": self.login_user,
+            "3": self.search_flights,
+            "4": self.create_booking,
+            "0": self.exit_application,
+        }
+
+        if selected in actions:
+            actions[selected]()
+            return True
+
+        if selected == "5":
+            user_id = self._current_user_id()
+            if not user_id:
+                print("You must be logged in to view bookings.")
+                return False
+            self.view_bookings(user_id)
+            return True
+
+        if selected == "6":
+            user_id = self._current_user_id()
+            if not user_id:
+                print("You must be logged in to cancel a booking.")
+                return False
+            if choice is None:
+                booking_reference = input("Enter booking reference: ").strip()
+                self.cancel_booking(booking_reference, user_id)
+            return True
+
+        if selected == "7":
+            if not self.display_admin_menu():
+                return False
+            if choice is None:
+                return self.handle_admin_menu()
+            return True
+
+        print("Invalid menu option.")
+        return False
+
+    def display_admin_menu(self) -> bool:
+        """Displaying the admin menu only to users with the admin role."""
+        if not self._check_admin():
+            return False
+
+        print("\n=== Admin Menu ===")
+        print("1. Manage flights")
+        print("2. Manage users")
+        print("3. Manage promo codes")
+        print("4. View all bookings")
+        print("5. Revenue reports")
+        print("0. Back to main menu")
+        return True
+
+    def handle_admin_menu(self, choice: Optional[str] = None) -> bool:
+        """Checking the user's role and process an admin menu selection."""
+        if not self._check_admin():
+            return False
+
+        selected = (
+            input("Select an admin option: ").strip()
+            if choice is None
+            else str(choice).strip()
+        )
+        if selected == "0":
+            return True
+
+        access = self.permission_service.check_admin_menu_option(
+            self.current_user, selected
+        )
+        if not access["success"]:
+            print(access["error"])
+            return False
+
+        actions = {
+            "1": self.manage_flights,
+            "2": self.manage_users,
+            "3": self.manage_promos,
+            "4": self.view_all_bookings,
+            "5": self.view_revenue_report,
+        }
+        return actions[selected]()
+
+    def manage_flights(self) -> bool:
+        """Displaying flight management interface after checking admin role."""
+        if not self._check_admin() or not self._check_permission("manage_flights"):
+            return False
+        print("Flight management menu.")
+        return True
+
+    def manage_users(self) -> bool:
+        """Displaying user management interface after checking admin role."""
+        if not self._check_admin() or not self._check_permission("manage_users"):
+            return False
+        print("User management menu.")
+        return True
+
+    def manage_promos(self) -> bool:
+        """Displaying promo code management interface after checking admin role."""
+        if not self._check_admin() or not self._check_permission("manage_promos"):
+            return False
+        print("Promo code management menu.")
+        return True
+
+    def view_all_bookings(self) -> bool:
+        """Displaying all bookings after checking admin role."""
+        if not self._check_admin() or not self._check_permission("view_all_bookings"):
+            return False
+        print("All bookings view.")
+        return True
+
+    def view_revenue_report(self) -> bool:
+        """Displaying revenue report interface after checking admin role."""
+        if not self._check_admin() or not self._check_permission("view_reports"):
+            return False
+        print("Revenue reports menu.")
+        return True
 
     def register_user(self):
-        """Display user's registration interface."""
+        """Displaying user's registration interface."""
         pass
 
     def login_user(self):
-        """Display login interface."""
+        """Displaying login interface."""
         pass
 
     def search_flights(self):
@@ -30,7 +197,7 @@ class FlightJourneyCLI:
         pass
 
     def search_journeys(self, origin, destination, departure_date):
-        """Display direct flights, or one-stop journeys when there are none."""
+        """Display direct flights, or one stop journeys when there are none."""
         result = ConnectionService().search_journeys(origin, destination, departure_date)
         if not result["success"]:
             print(result["error"])
@@ -87,8 +254,8 @@ class FlightJourneyCLI:
             return
 
         for title, key in (
-            ("Upcoming bookings", "upcoming_bookings"),
-            ("Past bookings", "past_bookings"),
+                ("Upcoming bookings", "upcoming_bookings"),
+                ("Past bookings", "past_bookings"),
         ):
             print(title)
             for booking in result[key]:
@@ -140,6 +307,10 @@ class FlightJourneyCLI:
         return result
 
     def revenue_report(self, actor, group_by="flight", start_date=None, end_date=None):
+        access = self.permission_service.check_permission(actor, "view_reports")
+        if not access["success"]:
+            print(access["error"])
+            return access
         result = FlightService().revenue_report(actor, group_by, start_date, end_date)
         if result["success"]:
             for report in result["reports"]:
@@ -154,4 +325,6 @@ class FlightJourneyCLI:
 
     def run(self):
         """Start application."""
-        pass
+        while self.running:
+            self.display_main_menu()
+            self.handle_main_menu()
