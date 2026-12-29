@@ -1,4 +1,5 @@
 from services.booking_service import BookingService
+from services.connection_service import ConnectionService
 from services.flight_service import FlightService
 
 
@@ -27,6 +28,33 @@ class FlightJourneyCLI:
     def search_flights(self):
         """Display flight search interface."""
         pass
+
+    def search_journeys(self, origin, destination, departure_date):
+        """Display direct flights, or one-stop journeys when there are none."""
+        result = ConnectionService().search_journeys(origin, destination, departure_date)
+        if not result["success"]:
+            print(result["error"])
+            return result
+
+        if result["message"]:
+            print(result["message"])
+        for flight in result["direct_flights"]:
+            print(f'{flight.flight_id} | Direct | £{flight.price:.2f} | '
+                  f'Total time: {self._format_duration(flight.duration)}')
+        for journey in result["connections"]:
+            first, second = journey["flights"]
+            print(f'{first.flight_id} + {second.flight_id} | '
+                  f'Via {journey["connection_airport"]} '
+                  f'(layover {self._format_duration(journey["layover"])}) | '
+                  f'£{journey["total_price"]:.2f} | '
+                  f'Total time: {self._format_duration(journey["total_time"])}')
+        return result
+
+    @staticmethod
+    def _format_duration(duration):
+        """Format a duration in hours and minutes, e.g. 9h 05m."""
+        minutes = int(duration.total_seconds()) // 60
+        return f"{minutes // 60}h {minutes % 60:02d}m"
 
     def create_booking(self):
         """Display booking interface."""
