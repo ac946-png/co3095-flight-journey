@@ -2,6 +2,8 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+VALID_ROLES = {"customer", "staff", "admin"}
+
 
 @dataclass
 class User:
@@ -14,33 +16,44 @@ class User:
     loyalty_account_id: Optional[str] = None
 
     def get_full_name(self) -> str:
-        """Return the user's full name."""
+        """Returning the user's full name."""
         return f"{self.first_name} {self.last_name}"
 
     def validate_email(self) -> bool:
-        """Check whether the user's email address is valid."""
+        """Checking whether or not the user's email address is valid."""
         pattern = r"^[\w.+-]+@[\w-]+\.[\w.-]+$"
         return bool(re.match(pattern, self.email))
 
     def has_permission(self, permission: str) -> bool:
-        """Check whether the user's role allows an action."""
+        """Checking whether or not the user's role allows an action."""
         permissions = {
             "customer": ["create_booking", "view_booking", "cancel_booking"],
             "staff": ["create_booking", "view_booking", "cancel_booking",
                       "manage_flights"],
             "admin": ["create_booking", "view_booking", "cancel_booking",
-                      "manage_flights", "manage_users"]
+                      "manage_flights", "manage_users", "manage_promos",
+                      "view_all_bookings", "view_reports"]
         }
 
-        return permission in permissions.get(self.role, [])
+        role = self.role.strip().lower() if isinstance(self.role, str) else ""
+        action = permission.strip().lower() if isinstance(permission, str) else ""
+        return action in permissions.get(role, [])
+
+    def is_admin(self) -> bool:
+        """Checking whether or not the user has the admin role."""
+        return isinstance(self.role, str) and self.role.strip().lower() == "admin"
+
+    def is_customer(self) -> bool:
+        """Checking whether or not the user has the customer role."""
+        return isinstance(self.role, str) and self.role.strip().lower() == "customer"
 
     def update_details(
-        self,
-        first_name: Optional[str] = None,
-        last_name: Optional[str] = None,
-        email: Optional[str] = None
+            self,
+            first_name: Optional[str] = None,
+            last_name: Optional[str] = None,
+            email: Optional[str] = None
     ) -> bool:
-        """Update the user's personal details."""
+        """Updating the user's personal details."""
         if first_name is not None:
             if not first_name.strip():
                 return False
@@ -57,4 +70,3 @@ class User:
             self.email = email
 
         return True
-
