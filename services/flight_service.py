@@ -6,6 +6,7 @@ from datetime import date, datetime, time
 from typing import List, Optional
 
 from models.flight import Flight
+from services.journey_service import JourneyService
 
 AIRPORT_CODE_PATTERN = re.compile(r"[A-Z]{3}")
 DATE_PATTERN = re.compile(r"\d{2}-\d{2}-\d{4}")
@@ -17,10 +18,11 @@ SORT_KEYS = {
 }
 
 
-class FlightService:
+class FlightService(JourneyService):
     """Handle flight-related operations."""
 
-    def __init__(self, store_path: str = "data/flights.json"):
+    def __init__(self, store_path: str = "data/flights.json", bookings_path: str = "data/bookings.json"):
+        super().__init__(bookings_path=bookings_path, flights_path=store_path)
         self.store_path = store_path
 
     def _load_flights(self) -> List[Flight]:
@@ -92,6 +94,7 @@ class FlightService:
             and flight.departure_time.date() == travel_date
             and flight.departure_time > now
             and flight.seats_available > 0
+            and flight.status not in {"Cancelled", "Departed"}
         ]
 
     def search_flights(

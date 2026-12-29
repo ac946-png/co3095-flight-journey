@@ -9,6 +9,7 @@ class Passenger:
     last_name: str
     date_of_birth: date
     passport_number: str
+    seat: str = ""
 
     def get_full_name(self) -> str:
         """Return the passenger's full name."""

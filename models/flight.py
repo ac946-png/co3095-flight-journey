@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Optional
 
 
 @dataclass
@@ -15,6 +16,10 @@ class Flight:
     travel_class: str = "Economy"
     airline: str = ""
     stops: int = 0
+    status: str = "Scheduled"
+    delay_minutes: int = 0
+    gate: str = ""
+    is_international: Optional[bool] = None
 
     @property
     def duration(self) -> timedelta:

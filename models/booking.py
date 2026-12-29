@@ -14,6 +14,12 @@ class Booking:
     total_price: float
     status: str = "Confirmed"
     created_at: datetime = field(default_factory=datetime.now)
+    fare_type: str = "basic"
+    checked_in: bool = False
+    checked_in_at: str = ""
+    flight_cancelled: bool = False
+    refund_amount: float = 0.0
+    was_paid: bool = False
 
     def add_passenger(self, passenger: Passenger) -> None:
         """Add a passenger to the booking."""
@@ -29,4 +35,5 @@ class Booking:
 
     def cancel_booking(self) -> None:
         """Cancel the booking."""
-        pass
+        self.status = "Cancelled"
+        self.checked_in = False
