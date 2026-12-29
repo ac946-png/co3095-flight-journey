@@ -2,7 +2,7 @@ import json
 import math
 import os
 import re
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import List, Optional
 
 from models.flight import Flight
@@ -16,6 +16,7 @@ SORT_KEYS = {
     "duration": lambda flight: flight.duration,
     "departure_time": lambda flight: flight.departure_time,
 }
+FLEXIBLE_DAYS = 3
 
 
 class FlightService(JourneyService):
@@ -294,6 +295,55 @@ class FlightService(JourneyService):
             "success": True,
             "flights": sorted(by_departure, key=SORT_KEYS[sort_key], reverse=descending),
         }
+
+    def search_flexible_dates(
+            self,
+            origin: str,
+            destination: str,
+            departure_date: str,
+            now: Optional[datetime] = None,
+    ) -> dict:
+        """Find the cheapest fare on each day within 3 days of a DD-MM-YYYY date.
+
+        Past dates are left out. Days with no flights have available set to
+        False and no fare.
+        """
+        # 1. Reusing the normal search to validate the route and date
+        current_time = now if now is not None else datetime.now()
+        search = self.search_flights(origin, destination, departure_date, now=current_time)
+        if not search["success"]:
+            return search
+
+        # 2. Finding the cheapest flight on each day (ties go to the earliest)
+        flights = self._load_flights()
+        origin_code = origin.strip().upper()
+        destination_code = destination.strip().upper()
+        chosen_date = self._parse_date(departure_date)
+        days = []
+        for offset in range(-FLEXIBLE_DAYS, FLEXIBLE_DAYS + 1):
+            travel_date = chosen_date + timedelta(days=offset)
+            if travel_date < current_time.date():
+                continue
+            matches = self._find_flights(
+                flights, origin_code, destination_code, travel_date, current_time
+            )
+            cheapest = min(
+                matches, key=lambda flight: (flight.price, flight.departure_time), default=None
+            )
+            days.append({
+                "date": travel_date.strftime("%d-%m-%Y"),
+                "available": cheapest is not None,
+                "cheapest_fare": cheapest.price if cheapest else None,
+                "flight": cheapest,
+            })
+
+        message = ""
+        if not any(day["available"] for day in days):
+            message = (
+                f"No flights found from {origin_code} to {destination_code} "
+                f"within {FLEXIBLE_DAYS} days of {chosen_date.strftime('%d-%m-%Y')}."
+            )
+        return {"success": True, "days": days, "message": message}
 
     def get_flight(self, flight_id):
         """Retrieve a flight by its ID."""

@@ -60,6 +60,20 @@ class FlightJourneyCLI:
         """Display booking interface."""
         pass
 
+    def search_flexible_dates(self, origin, destination, departure_date):
+        """Display the cheapest fare for each day around a date."""
+        result = FlightService().search_flexible_dates(origin, destination, departure_date)
+        if not result["success"]:
+            print(result["error"])
+            return result
+
+        if result["message"]:
+            print(result["message"])
+        for day in result["days"]:
+            fare = f'£{day["cheapest_fare"]:.2f}' if day["available"] else "No flights"
+            print(f'{day["date"]} | {fare}')
+        return result
+
     def view_bookings(self, user_id):
         """Display bookings for the logged-in user."""
         result = BookingService().get_user_bookings(user_id)
