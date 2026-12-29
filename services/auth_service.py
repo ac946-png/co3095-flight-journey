@@ -21,6 +21,8 @@ MAX_FAILED_ATTEMPTS = 3
 LOCKOUT_MINUTES = 15
 MIN_PHONE_DIGITS = 10
 MAX_PHONE_DIGITS = 15
+RESET_CODE_LENGTH = 6
+RESET_CODE_EXPIRY_MINUTES = 15
 
 
 class AuthService:
@@ -413,6 +415,222 @@ class AuthService:
                 "loyalty_account_id": matched_user.get("loyalty_account_id"),
                 "date_of_birth": matched_user.get("date_of_birth"),
             },
+        }
+
+    @staticmethod
+    def _hash_value(value: str, salt: str) -> str:
+        """Hashing a password or resetting code with the given salt."""
+        return hashlib.pbkdf2_hmac(
+            "sha256",
+            value.encode("utf-8"),
+            salt.encode("utf-8"),
+            100_000,
+        ).hex()
+
+    def request_password_reset(
+            self,
+            email: str,
+            now: Optional[datetime] = None,
+    ) -> dict:
+        """Generating a 6 digit password reset code that will be valid for 15 minutes."""
+        # 1. Checking that an email was provided
+        cleaned_email = email.strip().lower() if isinstance(email, str) else ""
+        if not cleaned_email:
+            return {"success": False, "error": "Email is required."}
+
+        # 2. Loading users and finding the matching account
+        try:
+            users = self._load_users()
+        except json.JSONDecodeError:
+            return {"success": False, "error": "User store contains invalid JSON."}
+        except ValueError as err:
+            return {"success": False, "error": str(err)}
+
+        matched_user = None
+        for existing_user in users:
+            if not isinstance(existing_user, dict):
+                continue
+            existing_email = existing_user.get("email", "")
+            if isinstance(existing_email, str) and existing_email.strip().lower() == cleaned_email:
+                matched_user = existing_user
+                break
+
+        if matched_user is None:
+            return {"success": False, "error": "No account found with that email."}
+
+        # 3. Generating a 6 digit code, store it hashed with a 15-minute expiry, and save
+        current_time = now if now is not None else datetime.now()
+        reset_code = f"{secrets.randbelow(10 ** RESET_CODE_LENGTH):0{RESET_CODE_LENGTH}d}"
+        code_salt = secrets.token_hex(16)
+        code_hash = self._hash_value(reset_code, code_salt)
+        expires_at = current_time + timedelta(minutes=RESET_CODE_EXPIRY_MINUTES)
+
+        matched_user["reset_code_hash"] = code_hash
+        matched_user["reset_code_salt"] = code_salt
+        matched_user["reset_code_expires_at"] = expires_at.isoformat()
+        self._save_users(users)
+
+        # Returned directly because the app does not have an email service yet
+        return {
+            "success": True,
+            "reset_code": reset_code,
+            "expires_at": expires_at.isoformat(),
+        }
+
+    def reset_password(
+            self,
+            email: str,
+            reset_code: str,
+            new_password: str,
+            now: Optional[datetime] = None,
+    ) -> dict:
+        """Resetting a user's password using a valid, unexpired reset code."""
+        # 1. Checking that all fields were provided
+        cleaned_email = email.strip().lower() if isinstance(email, str) else ""
+        cleaned_code = reset_code.strip() if isinstance(reset_code, str) else ""
+        if (
+                not cleaned_email
+                or not cleaned_code
+                or not isinstance(new_password, str)
+                or not new_password
+        ):
+            return {
+                "success": False,
+                "error": "Email, reset code, and new password are required.",
+            }
+
+        # 2. Loading users and finding the matching account
+        try:
+            users = self._load_users()
+        except json.JSONDecodeError:
+            return {"success": False, "error": "User store contains invalid JSON."}
+        except ValueError as err:
+            return {"success": False, "error": str(err)}
+
+        matched_user = None
+        for existing_user in users:
+            if not isinstance(existing_user, dict):
+                continue
+            existing_email = existing_user.get("email", "")
+            if isinstance(existing_email, str) and existing_email.strip().lower() == cleaned_email:
+                matched_user = existing_user
+                break
+
+        if matched_user is None:
+            return {"success": False, "error": "No account found with that email."}
+
+        # 3. Checking that an active reset code exists and has not expired
+        code_hash = matched_user.get("reset_code_hash")
+        code_salt = matched_user.get("reset_code_salt")
+        expires_at_str = matched_user.get("reset_code_expires_at")
+        if (
+                not isinstance(code_hash, str)
+                or not isinstance(code_salt, str)
+                or not isinstance(expires_at_str, str)
+                or not code_hash
+                or not code_salt
+                or not expires_at_str
+        ):
+            return {
+                "success": False,
+                "error": "No active reset code found for this account.",
+            }
+
+        try:
+            expires_at = datetime.fromisoformat(expires_at_str)
+        except ValueError:
+            return {"success": False, "error": "Reset code data is invalid or corrupted."}
+
+        current_time = now if now is not None else datetime.now()
+        if current_time >= expires_at:
+            matched_user["reset_code_hash"] = None
+            matched_user["reset_code_salt"] = None
+            matched_user["reset_code_expires_at"] = None
+            self._save_users(users)
+            return {
+                "success": False,
+                "error": "Reset code has expired. Please request a new one.",
+            }
+
+        # 4. Verifying the reset code matches the stored hash
+        if not (
+                len(cleaned_code) == RESET_CODE_LENGTH
+                and cleaned_code.isascii()
+                and cleaned_code.isdigit()
+        ):
+            return {"success": False, "error": "Invalid reset code."}
+
+        attempted_code_hash = self._hash_value(cleaned_code, code_salt)
+        if not hmac.compare_digest(attempted_code_hash, code_hash):
+            return {"success": False, "error": "Invalid reset code."}
+
+        # 5. Validating the new password against the same rules as registration
+        if len(new_password) < MIN_PASSWORD_LENGTH:
+            return {
+                "success": False,
+                "error": f"Password must be at least {MIN_PASSWORD_LENGTH} characters long.",
+            }
+
+        if not any(char.isupper() for char in new_password):
+            return {
+                "success": False,
+                "error": "Password must contain at least one uppercase letter.",
+            }
+
+        if not any(char.isdigit() for char in new_password):
+            return {
+                "success": False,
+                "error": "Password must contain at least one digit.",
+            }
+
+        # 6. Blocking the ability of reusing the current password or the last replaced password
+        current_salt = matched_user.get("password_salt", "")
+        current_hash = matched_user.get("password_hash", "")
+        if (
+                not isinstance(current_salt, str)
+                or not isinstance(current_hash, str)
+                or not current_salt
+                or not current_hash
+        ):
+            return {"success": False, "error": "Account credentials are invalid or corrupted."}
+
+        if hmac.compare_digest(self._hash_value(new_password, current_salt), current_hash):
+            return {
+                "success": False,
+                "error": "New password cannot be the same as your previous password.",
+            }
+
+        prev_salt = matched_user.get("previous_password_salt")
+        prev_hash = matched_user.get("previous_password_hash")
+        if (
+                isinstance(prev_salt, str)
+                and isinstance(prev_hash, str)
+                and prev_salt
+                and prev_hash
+                and hmac.compare_digest(self._hash_value(new_password, prev_salt), prev_hash)
+        ):
+            return {
+                "success": False,
+                "error": "New password cannot be the same as your previous password.",
+            }
+
+        # 7. Saving the new password, clearing the used code, and unlocking the account
+        matched_user["previous_password_hash"] = current_hash
+        matched_user["previous_password_salt"] = current_salt
+
+        new_salt = secrets.token_hex(16)
+        matched_user["password_salt"] = new_salt
+        matched_user["password_hash"] = self._hash_value(new_password, new_salt)
+        matched_user["reset_code_hash"] = None
+        matched_user["reset_code_salt"] = None
+        matched_user["reset_code_expires_at"] = None
+        matched_user["failed_attempts"] = 0
+        matched_user["locked_until"] = None
+        self._save_users(users)
+
+        return {
+            "success": True,
+            "message": "Password has been reset successfully.",
         }
 
     def logout(self, user_id):

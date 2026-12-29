@@ -450,5 +450,251 @@ class TestAuthServiceUpdateProfile(unittest.TestCase):
         self.assertFalse(result["success"])
 
 
+class TestAuthServicePasswordReset(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.store_path = os.path.join(self.temp_dir.name, "users.json")
+        self.auth = AuthService(store_path=self.store_path)
+        self.today = date(2026, 12, 22)
+        self.now = datetime(2026, 12, 22, 12, 0, 0)
+
+        user = User(
+            user_id="",
+            first_name="Alice",
+            last_name="Smith",
+            email="alice@example.com",
+            password_hash="",
+        )
+        self.auth.register_user(user, "Pass1234", "15-06-2005", today=self.today)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _load_saved_users(self):
+        with open(self.store_path, "r", encoding="utf-8") as file:
+            return json.load(file)
+
+    def test_request_reset_generates_6_digit_code_and_stores_it_hashed(self):
+        result = self.auth.request_password_reset("  ALICE@Example.com ", now=self.now)
+
+        self.assertTrue(result["success"])
+        self.assertEqual(len(result["reset_code"]), 6)
+        self.assertTrue(result["reset_code"].isascii() and result["reset_code"].isdigit())
+        self.assertEqual(
+            result["expires_at"],
+            (self.now + timedelta(minutes=15)).isoformat(),
+        )
+
+        saved = self._load_saved_users()[0]
+        self.assertNotEqual(saved["reset_code_hash"], result["reset_code"])
+        self.assertTrue(saved["reset_code_salt"])
+        self.assertEqual(saved["reset_code_expires_at"], result["expires_at"])
+
+    def test_request_reset_rejects_blank_or_unknown_email(self):
+        self.assertFalse(self.auth.request_password_reset("", now=self.now)["success"])
+        self.assertFalse(self.auth.request_password_reset("   ", now=self.now)["success"])
+        self.assertFalse(
+            self.auth.request_password_reset("nobody@example.com", now=self.now)["success"]
+        )
+
+    def test_new_reset_request_replaces_previous_code(self):
+        first = self.auth.request_password_reset("alice@example.com", now=self.now)
+        second = self.auth.request_password_reset(
+            "alice@example.com",
+            now=self.now + timedelta(minutes=1),
+        )
+
+        self.assertTrue(first["success"])
+        self.assertTrue(second["success"])
+        if second["reset_code"] != first["reset_code"]:
+            old_attempt = self.auth.reset_password(
+                "alice@example.com",
+                first["reset_code"],
+                "NewPass123",
+                now=self.now + timedelta(minutes=1),
+            )
+            self.assertFalse(old_attempt["success"])
+
+        new_attempt = self.auth.reset_password(
+            "alice@example.com",
+            second["reset_code"],
+            "NewPass123",
+            now=self.now + timedelta(minutes=1),
+        )
+        self.assertTrue(new_attempt["success"])
+
+    def test_valid_reset_updates_password_clears_code_and_allows_login(self):
+        code = self.auth.request_password_reset("alice@example.com", now=self.now)["reset_code"]
+        almost_expired = self.now + timedelta(minutes=14, seconds=59)
+
+        result = self.auth.reset_password(
+            "  ALICE@Example.com ",
+            f" {code} ",
+            "NewPass123",
+            now=almost_expired,
+        )
+
+        self.assertTrue(result["success"])
+        saved = self._load_saved_users()[0]
+        self.assertIsNone(saved["reset_code_hash"])
+        self.assertIsNone(saved["reset_code_salt"])
+        self.assertIsNone(saved["reset_code_expires_at"])
+
+        self.assertFalse(self.auth.login("alice@example.com", "Pass1234", now=almost_expired)["success"])
+        self.assertTrue(self.auth.login("alice@example.com", "NewPass123", now=almost_expired)["success"])
+
+        # Reusing the same code after a successful reset has to fail
+        reused = self.auth.reset_password(
+            "alice@example.com",
+            code,
+            "Another123",
+            now=almost_expired,
+        )
+        self.assertFalse(reused["success"])
+
+    def test_code_expires_at_15_minutes(self):
+        code = self.auth.request_password_reset("alice@example.com", now=self.now)["reset_code"]
+        expired_time = self.now + timedelta(minutes=15)
+
+        result = self.auth.reset_password(
+            "alice@example.com",
+            code,
+            "NewPass123",
+            now=expired_time,
+        )
+
+        self.assertFalse(result["success"])
+        self.assertIn("expired", result["error"].lower())
+        saved = self._load_saved_users()[0]
+        self.assertIsNone(saved["reset_code_hash"])
+        self.assertIsNone(saved["reset_code_salt"])
+        self.assertIsNone(saved["reset_code_expires_at"])
+
+    def test_rejects_wrong_or_malformed_reset_code(self):
+        code = self.auth.request_password_reset("alice@example.com", now=self.now)["reset_code"]
+        wrong_code = "000000" if code != "000000" else "111111"
+
+        for bad_code in [wrong_code, "12345", "1234567", "abcdef"]:
+            with self.subTest(code=bad_code):
+                result = self.auth.reset_password(
+                    "alice@example.com",
+                    bad_code,
+                    "NewPass123",
+                    now=self.now,
+                )
+                self.assertFalse(result["success"])
+
+        # Valid code should still work after a mistyped attempt
+        valid = self.auth.reset_password("alice@example.com", code, "NewPass123", now=self.now)
+        self.assertTrue(valid["success"])
+
+    def test_rejects_weak_new_passwords_and_keeps_code_usable(self):
+        code = self.auth.request_password_reset("alice@example.com", now=self.now)["reset_code"]
+
+        for weak_password in ["Pass1", "Password", "password1"]:
+            with self.subTest(password=weak_password):
+                result = self.auth.reset_password(
+                    "alice@example.com",
+                    code,
+                    weak_password,
+                    now=self.now,
+                )
+                self.assertFalse(result["success"])
+
+        valid = self.auth.reset_password("alice@example.com", code, "NewPass123", now=self.now)
+        self.assertTrue(valid["success"])
+
+    def test_rejects_reusing_current_password(self):
+        code = self.auth.request_password_reset("alice@example.com", now=self.now)["reset_code"]
+
+        reused = self.auth.reset_password("alice@example.com", code, "Pass1234", now=self.now)
+        self.assertFalse(reused["success"])
+        self.assertIn("previous", reused["error"].lower())
+
+        valid = self.auth.reset_password("alice@example.com", code, "NewPass123", now=self.now)
+        self.assertTrue(valid["success"])
+
+    def test_rejects_reusing_previously_replaced_password(self):
+        first_code = self.auth.request_password_reset("alice@example.com", now=self.now)["reset_code"]
+        self.assertTrue(
+            self.auth.reset_password("alice@example.com", first_code, "NewPass123", now=self.now)["success"]
+        )
+
+        second_code = self.auth.request_password_reset(
+            "alice@example.com",
+            now=self.now + timedelta(minutes=1),
+        )["reset_code"]
+
+        old_reuse = self.auth.reset_password(
+            "alice@example.com",
+            second_code,
+            "Pass1234",
+            now=self.now + timedelta(minutes=1),
+        )
+        current_reuse = self.auth.reset_password(
+            "alice@example.com",
+            second_code,
+            "NewPass123",
+            now=self.now + timedelta(minutes=1),
+        )
+        self.assertFalse(old_reuse["success"])
+        self.assertFalse(current_reuse["success"])
+        self.assertIn("previous", old_reuse["error"].lower())
+        self.assertIn("previous", current_reuse["error"].lower())
+
+        third_ok = self.auth.reset_password(
+            "alice@example.com",
+            second_code,
+            "ThirdPass9",
+            now=self.now + timedelta(minutes=1),
+        )
+        self.assertTrue(third_ok["success"])
+
+    def test_reset_without_active_code_fails(self):
+        result = self.auth.reset_password("alice@example.com", "123456", "NewPass123", now=self.now)
+        self.assertFalse(result["success"])
+
+    def test_reset_unlocks_locked_account(self):
+        for _ in range(3):
+            self.auth.login("alice@example.com", "Wrong123", now=self.now)
+
+        code = self.auth.request_password_reset(
+            "alice@example.com",
+            now=self.now + timedelta(minutes=1),
+        )["reset_code"]
+        reset = self.auth.reset_password(
+            "alice@example.com",
+            code,
+            "NewPass123",
+            now=self.now + timedelta(minutes=2),
+        )
+        self.assertTrue(reset["success"])
+
+        login = self.auth.login(
+            "alice@example.com",
+            "NewPass123",
+            now=self.now + timedelta(minutes=2),
+        )
+        self.assertTrue(login["success"])
+        saved = self._load_saved_users()[0]
+        self.assertEqual(saved["failed_attempts"], 0)
+        self.assertIsNone(saved["locked_until"])
+
+    def test_reset_rejects_blank_inputs_and_unknown_email(self):
+        self.assertFalse(self.auth.reset_password("", "123456", "NewPass123", now=self.now)["success"])
+        self.assertFalse(self.auth.reset_password("alice@example.com", "", "NewPass123", now=self.now)["success"])
+        self.assertFalse(self.auth.reset_password("alice@example.com", "123456", "", now=self.now)["success"])
+        self.assertFalse(self.auth.reset_password("nobody@example.com", "123456", "NewPass123", now=self.now)["success"])
+
+    def test_reset_methods_reject_corrupt_json_store(self):
+        with open(self.store_path, "w", encoding="utf-8") as file:
+            file.write("{not valid json")
+
+        self.assertFalse(self.auth.request_password_reset("alice@example.com", now=self.now)["success"])
+        self.assertFalse(
+            self.auth.reset_password("alice@example.com", "123456", "NewPass123", now=self.now)["success"]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
