@@ -1,8 +1,9 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Optional
+from typing import List, Optional
 
 from models.flight import Flight
+from models.passenger import Passenger
 from services.journey_service import money, result_method
 
 CLASS_MULTIPLIERS = {
@@ -14,6 +15,10 @@ CLASS_MULTIPLIERS = {
 LATE_BOOKING_SURCHARGE = Decimal("0.20")  # under 14 days before departure
 LAST_MINUTE_SURCHARGE = Decimal("0.50")  # under 3 days before departure
 DEMAND_SURCHARGE = Decimal("0.25")  # fewer than 20% of seats left
+
+INFANT_RATE = Decimal("0.10")  # under 2
+CHILD_RATE = Decimal("0.75")  # 2 to 11
+ADULT_RATE = Decimal("1")  # 12 and over
 
 
 class PricingService:
@@ -71,9 +76,58 @@ class PricingService:
             "demand_surcharge": float(demand_surcharge),
         }
 
-    def calculate_total(self, flight, passengers):
-        """Calculate the total booking price."""
-        pass
+    @staticmethod
+    def _passenger_rate(date_of_birth: date, travel_date: date) -> tuple:
+        """Return the fare type and rate for a passenger's age on the travel date."""
+        if not isinstance(date_of_birth, date):
+            raise ValueError("Each passenger must have a valid date of birth.")
+        if date_of_birth > travel_date:
+            raise ValueError("Date of birth cannot be after the travel date.")
+
+        age = travel_date.year - date_of_birth.year
+        if (travel_date.month, travel_date.day) < (date_of_birth.month, date_of_birth.day):
+            age -= 1
+
+        if age < 2:
+            return "Infant", INFANT_RATE
+        if age < 12:
+            return "Child", CHILD_RATE
+        return "Adult", ADULT_RATE
+
+    @result_method
+    def calculate_total(
+            self,
+            flight: Flight,
+            passengers: List[Passenger],
+            travel_class: Optional[str] = None,
+            now: Optional[datetime] = None,
+    ) -> dict:
+        """Calculate the total booking price, with child and infant fares."""
+        if not passengers:
+            raise ValueError("At least one passenger is required.")
+
+        adult_fare = self.calculate_fare(flight, travel_class, now)
+        if not adult_fare["success"]:
+            raise ValueError(adult_fare["error"])
+
+        # Each fare is rounded before adding up, so the total matches the list
+        total = Decimal(0)
+        passenger_fares = []
+        for passenger in passengers:
+            fare_type, rate = self._passenger_rate(
+                passenger.date_of_birth, flight.departure_time.date()
+            )
+            fare = (money(adult_fare["fare"]) * rate).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            total += fare
+            passenger_fares.append({
+                "passenger_id": passenger.passenger_id,
+                "fare_type": fare_type,
+                "fare": float(fare),
+            })
+
+        return {"total_price": float(total), "passenger_fares": passenger_fares}
 
     def apply_promo_code(self, total_price, promo_code):
         """Apply a promotional discount."""
