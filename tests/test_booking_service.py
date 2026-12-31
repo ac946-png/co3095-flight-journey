@@ -9,6 +9,7 @@ from unittest.mock import patch
 from models.passenger import Passenger
 from services.booking_service import BookingService
 
+
 class TestCreateBooking(unittest.TestCase):
 
     def setUp(self):
@@ -50,7 +51,8 @@ class TestCreateBooking(unittest.TestCase):
             first_name="Test",
             last_name="User",
             date_of_birth=date(1995, 1, 1),
-            passport_number="AB123456"
+            passport_number="123456789",
+            nationality="GB"
         )
 
     def tearDown(self):
@@ -73,11 +75,18 @@ class TestCreateBooking(unittest.TestCase):
 
         self.assertTrue(result["success"])
         self.assertEqual(result["booking"]["status"], "Pending")
+
         reference = result["booking"]["booking_reference"]
         self.assertEqual(len(reference), 6)
         self.assertRegex(reference, r"^[A-HJ-NP-Z2-9]{6}$")
+
         self.assertEqual(result["booking"]["user_id"], "U1")
         self.assertEqual(result["booking"]["flight_id"], "F1")
+
+        passenger_record = result["booking"]["passengers"][0]
+        self.assertEqual(passenger_record["nationality"], "GB")
+        self.assertEqual(passenger_record["passport_number"], "123456789")
+        self.assertEqual(passenger_record["passenger_type"], "Adult")
 
         bookings = self.read_json(self.bookings_path)
         flights = self.read_json(self.flights_path)
@@ -92,7 +101,8 @@ class TestCreateBooking(unittest.TestCase):
             first_name="Another",
             last_name="User",
             date_of_birth=date(1990, 5, 10),
-            passport_number="CD987654"
+            passport_number="987654321",
+            nationality="GB"
         )
 
         result = self.service.create_booking(
@@ -112,9 +122,10 @@ class TestCreateBooking(unittest.TestCase):
             Passenger(
                 passenger_id=f"P{i}",
                 first_name="Test",
-                last_name=f"User{i}",
+                last_name="User",
                 date_of_birth=date(1995, 1, 1),
-                passport_number=f"AB12345{i}"
+                passport_number=f"{i:09d}",
+                nationality="GB"
             )
             for i in range(1, 7)
         ]
@@ -131,6 +142,26 @@ class TestCreateBooking(unittest.TestCase):
 
         self.assertEqual(flights[0]["seats_available"], 5)
         self.assertEqual(bookings, [])
+
+    def test_rejects_more_than_nine_passengers(self):
+        passengers = [
+            Passenger(
+                passenger_id=f"P{i}",
+                first_name="Test",
+                last_name="User",
+                date_of_birth=date(1995, 1, 1),
+                passport_number=f"{i:09d}",
+                nationality="GB"
+            )
+            for i in range(1, 11)
+        ]
+
+        result = self.service.create_booking(
+            "U1", "F1", passengers, now=self.now
+        )
+
+        self.assertFalse(result["success"])
+        self.assertIn("maximum of 9", result["error"])
 
     def test_rejects_booking_for_departed_flight(self):
         self.flight["departure_time"] = "2026-12-30T10:00:00"

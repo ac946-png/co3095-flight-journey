@@ -108,13 +108,15 @@ class TestCreateBookingCLI(unittest.TestCase):
         output = io.StringIO()
 
         booking = {
-            "booking_reference": "BK-12345678",
+            "booking_reference": "ABC234",
             "flight_id": "F1",
             "passengers": [
                 {
                     "passenger_id": "P1",
                     "first_name": "Ryan",
                     "last_name": "Nyanzi",
+                    "nationality": "GB",
+                    "passenger_type": "Adult",
                 }
             ],
             "total_price": 200.00,
@@ -142,7 +144,8 @@ class TestCreateBookingCLI(unittest.TestCase):
                         "Ryan",
                         "Nyanzi",
                         "01-01-2000",
-                        "AB123456",
+                        "British",
+                        "123456789",
                     ]):
                         with redirect_stdout(output):
                             result = cli.create_booking()
@@ -156,9 +159,11 @@ class TestCreateBookingCLI(unittest.TestCase):
         self.assertEqual(call_args[0], "U1")
         self.assertEqual(call_args[1], "F1")
         self.assertEqual(len(call_args[2]), 1)
+        self.assertEqual(call_args[2][0].nationality, "British")
+        self.assertEqual(call_args[2][0].passport_number, "123456789")
 
         self.assertIn("Booking created successfully!", output.getvalue())
-        self.assertIn("BK-12345678", output.getvalue())
+        self.assertIn("ABC234", output.getvalue())
         self.assertIn("Pending", output.getvalue())
 
 

@@ -1,3 +1,4 @@
+
 from datetime import datetime
 from typing import Optional, Union
 
@@ -49,7 +50,7 @@ class FlightJourneyCLI:
         return True
 
     def display_main_menu(self):
-        """Displaying the main application menu."""
+        """Displaying the application's main menu."""
         print("\n=== Flight Journey ===")
         print("1. Register")
         print("2. Login")
@@ -123,7 +124,7 @@ class FlightJourneyCLI:
         return True
 
     def handle_admin_menu(self, choice: Optional[str] = None) -> bool:
-        """Checking the user's role and process an admin menu selection."""
+        """Checking the user's role and processing an admin menu selection."""
         if not self._check_admin():
             return False
 
@@ -180,7 +181,7 @@ class FlightJourneyCLI:
         return True
 
     def view_revenue_report(self) -> bool:
-        """Displaying revenue report interface after checking admin role."""
+        """Displaying revenue reports after checking admin role."""
         if not self._check_admin() or not self._check_permission("view_reports"):
             return False
         print("Revenue reports menu.")
@@ -224,7 +225,6 @@ class FlightJourneyCLI:
         """Format a duration in hours and minutes, e.g. 9h 05m."""
         minutes = int(duration.total_seconds()) // 60
         return f"{minutes // 60}h {minutes % 60:02d}m"
-
 
     def create_booking(self):
         """Allow a logged-in user to book a selected direct flight."""
@@ -304,6 +304,10 @@ class FlightJourneyCLI:
             print("At least one passenger is required.")
             return False
 
+        if passenger_count > 9:
+            print("A maximum of 9 passengers is allowed per booking.")
+            return False
+
         if passenger_count > selected_flight.seats_available:
             print("Not enough seats available for this booking.")
             return False
@@ -316,6 +320,9 @@ class FlightJourneyCLI:
             first_name = input("First name: ").strip()
             last_name = input("Last name: ").strip()
             dob_input = input("Date of birth (DD-MM-YYYY): ").strip()
+            nationality = input(
+                "Nationality (e.g. British, American, Italian): "
+            ).strip()
             passport_number = input("Passport number: ").strip()
 
             try:
@@ -331,7 +338,8 @@ class FlightJourneyCLI:
                 first_name=first_name,
                 last_name=last_name,
                 date_of_birth=dob,
-                passport_number=passport_number
+                passport_number=passport_number,
+                nationality=nationality,
             )
 
             passengers.append(passenger)
@@ -357,9 +365,15 @@ class FlightJourneyCLI:
         print(f"Total price: £{booking['total_price']:.2f}")
         print(f"Status: {booking['status']}")
 
+        print("\nPassenger details:")
+        for passenger in booking["passengers"]:
+            print(
+                f"{passenger['first_name']} {passenger['last_name']} | "
+                f"{passenger['passenger_type']} | "
+                f"{passenger['nationality']}"
+            )
+
         return booking_result
-
-
 
     def search_flexible_dates(self, origin, destination, departure_date):
         """Display the cheapest fare for each day around a date."""
