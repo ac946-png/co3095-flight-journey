@@ -1,9 +1,12 @@
 import json
 import os
-from datetime import datetime
+import secrets
+from datetime import date, datetime
 
+from models.passenger import Passenger
 from services.flight_service import FlightService
-from services.journey_service import JourneyService
+from services.journey_service import JourneyService, clock, result_method
+from services.pricing_service import PricingService
 
 
 class BookingService(JourneyService):
@@ -15,9 +18,129 @@ class BookingService(JourneyService):
         self.store_path = store_path
         self.flight_service = FlightService(flights_path)
 
-    def create_booking(self, user_id, flight_id, passengers):
+    @result_method
+    def create_booking(self, user_id, flight_id, passengers, now=None):
         """Create a booking for a selected flight."""
-        pass
+
+        # 1. Validate the customer and booking details
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("You must be logged in to create a booking.")
+
+        if not isinstance(flight_id, str) or not flight_id.strip():
+            raise ValueError("A valid flight ID is required.")
+
+        if not isinstance(passengers, list) or not passengers:
+            raise ValueError("At least one passenger is required.")
+
+        # 2. Validate passenger details
+        for passenger in passengers:
+            if not isinstance(passenger, Passenger):
+                raise ValueError("Invalid passenger details.")
+
+            if not isinstance(passenger.date_of_birth, date):
+                raise ValueError("Each passenger must have a valid date of birth.")
+
+            if not all([
+                passenger.passenger_id,
+                passenger.first_name,
+                passenger.last_name,
+                passenger.passport_number,
+            ]):
+                raise ValueError("Passenger details are incomplete.")
+
+        current_time = clock(now)
+
+        # 3. Load the booking and flight records
+        bookings = self._read(self.bookings_path)
+        original_bookings = list(bookings)
+        flights = self._read(self.flights_path)
+
+        flight_record = self._flight(flights, flight_id)
+
+        # 4. Check that the flight has not departed or been cancelled
+        flight_status = self._status(flight_record, current_time)
+
+        if flight_status in {"Cancelled", "Departed"}:
+            raise ValueError("The flight is no longer available to book.")
+
+        # 5. Check that enough seats are available
+        passenger_total = len(passengers)
+        available_seats = flight_record.get("seats_available")
+
+        if (
+            isinstance(available_seats, bool)
+            or not isinstance(available_seats, int)
+            or available_seats < 0
+        ):
+            raise ValueError("Flight seat availability is invalid.")
+
+        if available_seats < passenger_total:
+            raise ValueError("Not enough seats available for this booking.")
+
+        # 6. Load the selected flight and calculate the booking price
+        flight = next(
+            (
+                item for item in self.flight_service._load_flights()
+                if item.flight_id == flight_id
+            ),
+            None,
+        )
+
+        if flight is None:
+            raise ValueError("Flight not found.")
+
+        pricing = PricingService().calculate_total(
+            flight,
+            passengers,
+            now=current_time,
+        )
+
+        if not pricing["success"]:
+            raise ValueError(pricing["error"])
+
+        # 7. Generate a unique booking reference
+        while True:
+            booking_reference = f"BK-{secrets.token_hex(4).upper()}"
+
+            if not any(
+                booking.get("booking_reference") == booking_reference
+                for booking in bookings
+            ):
+                break
+
+        # 8. Convert passenger details into JSON-compatible records
+        passenger_records = []
+
+        for passenger in passengers:
+            passenger_records.append({
+                "passenger_id": passenger.passenger_id,
+                "first_name": passenger.first_name,
+                "last_name": passenger.last_name,
+                "date_of_birth": passenger.date_of_birth.isoformat(),
+                "passport_number": passenger.passport_number,
+                "seat": passenger.seat,
+            })
+
+        # 9. Create the booking with Pending status
+        booking = {
+            "booking_reference": booking_reference,
+            "user_id": user_id.strip(),
+            "flight_id": flight_id,
+            "passengers": passenger_records,
+            "total_price": pricing["total_price"],
+            "status": "Pending",
+            "created_at": current_time.isoformat(),
+            "fare_type": flight.travel_class.lower(),
+            "checked_in": False,
+        }
+
+        # 10. Reserve seats and save both records
+        flight_record["seats_available"] -= passenger_total
+        bookings.append(booking)
+
+        self._save(bookings, flights, original_bookings)
+
+        return {"booking": booking}
 
     def get_booking(self, booking_reference):
         """Retrieve a booking using its reference."""
@@ -55,6 +178,7 @@ class BookingService(JourneyService):
 
                 for booking in user_bookings:
                     flight = flights.get(booking["flight_id"])
+
                     if flight is None:
                         raise ValueError("Booking references a missing flight.")
 
@@ -72,4 +196,3 @@ class BookingService(JourneyService):
             "past_bookings": past,
             "message": "You have no bookings." if not upcoming and not past else "",
         }
-

@@ -1,5 +1,7 @@
+from datetime import datetime
 from typing import Optional, Union
 
+from models.passenger import Passenger
 from models.user import User
 from services.booking_service import BookingService
 from services.connection_service import ConnectionService
@@ -223,9 +225,141 @@ class FlightJourneyCLI:
         minutes = int(duration.total_seconds()) // 60
         return f"{minutes // 60}h {minutes % 60:02d}m"
 
+
     def create_booking(self):
-        """Display booking interface."""
-        pass
+        """Allow a logged-in user to book a selected direct flight."""
+
+        # 1. Check login and booking permission
+        if not self._check_permission("create_booking"):
+            return False
+
+        user_id = self._current_user_id()
+        if not user_id:
+            print("You must be logged in to create a booking.")
+            return False
+
+        # 2. Collect flight search details
+        print("\n=== Create Booking ===")
+        origin = input("Origin airport code: ").strip().upper()
+        destination = input("Destination airport code: ").strip().upper()
+        departure_date = input("Departure date (DD-MM-YYYY): ").strip()
+
+        # 3. Search for available flights
+        result = FlightService().search_flights(
+            origin,
+            destination,
+            departure_date
+        )
+
+        if not result["success"]:
+            print(result["error"])
+            return False
+
+        if result["message"]:
+            print(result["message"])
+
+        flights = result["outbound_flights"]
+
+        if not flights:
+            return False
+
+        # 4. Display available direct flights
+        print("\nAvailable flights:")
+        for flight in flights:
+            print(
+                f"{flight.flight_id} | "
+                f"{flight.origin} to {flight.destination} | "
+                f"{flight.departure_time.strftime('%d-%m-%Y %H:%M')} | "
+                f"£{flight.price:.2f} | "
+                f"Seats available: {flight.seats_available}"
+            )
+
+        # 5. Select a flight
+        flight_id = input(
+            "\nEnter the flight ID you want to book: "
+        ).strip()
+
+        selected_flight = next(
+            (
+                flight for flight in flights
+                if flight.flight_id.lower() == flight_id.lower()
+            ),
+            None
+        )
+
+        if selected_flight is None:
+            print("Invalid flight selection.")
+            return False
+
+        # 6. Collect passenger details
+        try:
+            passenger_count = int(
+                input("Number of passengers: ").strip()
+            )
+        except ValueError:
+            print("Please enter a valid number of passengers.")
+            return False
+
+        if passenger_count < 1:
+            print("At least one passenger is required.")
+            return False
+
+        if passenger_count > selected_flight.seats_available:
+            print("Not enough seats available for this booking.")
+            return False
+
+        passengers = []
+
+        for number in range(1, passenger_count + 1):
+            print(f"\nPassenger {number}")
+
+            first_name = input("First name: ").strip()
+            last_name = input("Last name: ").strip()
+            dob_input = input("Date of birth (DD-MM-YYYY): ").strip()
+            passport_number = input("Passport number: ").strip()
+
+            try:
+                dob = datetime.strptime(
+                    dob_input, "%d-%m-%Y"
+                ).date()
+            except ValueError:
+                print("Invalid date of birth.")
+                return False
+
+            passenger = Passenger(
+                passenger_id=f"P{number}",
+                first_name=first_name,
+                last_name=last_name,
+                date_of_birth=dob,
+                passport_number=passport_number
+            )
+
+            passengers.append(passenger)
+
+        # 7. Create the booking
+        booking_result = BookingService().create_booking(
+            user_id,
+            selected_flight.flight_id,
+            passengers
+        )
+
+        if not booking_result["success"]:
+            print(booking_result["error"])
+            return False
+
+        # 8. Display booking confirmation
+        booking = booking_result["booking"]
+
+        print("\nBooking created successfully!")
+        print(f"Booking reference: {booking['booking_reference']}")
+        print(f"Flight: {booking['flight_id']}")
+        print(f"Passengers: {len(booking['passengers'])}")
+        print(f"Total price: £{booking['total_price']:.2f}")
+        print(f"Status: {booking['status']}")
+
+        return booking_result
+
+
 
     def search_flexible_dates(self, origin, destination, departure_date):
         """Display the cheapest fare for each day around a date."""
