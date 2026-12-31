@@ -1,3 +1,4 @@
+
 import json
 import os
 import secrets
@@ -98,9 +99,19 @@ class BookingService(JourneyService):
         if not pricing["success"]:
             raise ValueError(pricing["error"])
 
-        # 7. Generate a unique booking reference
+        reference_characters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
         while True:
-            booking_reference = f"BK-{secrets.token_hex(4).upper()}"
+            booking_reference = "".join(
+                secrets.choice(reference_characters)
+                for _ in range(6)
+            )
+
+            if not any(
+                booking.get("booking_reference") == booking_reference
+                for booking in bookings
+            ):
+                break
 
             if not any(
                 booking.get("booking_reference") == booking_reference
@@ -148,6 +159,7 @@ class BookingService(JourneyService):
 
     def get_user_bookings(self, user_id, now=None):
         """Retrieve a user's upcoming and past bookings."""
+
         if not isinstance(user_id, str) or not user_id.strip():
             return {"success": False, "error": "User ID is required."}
 

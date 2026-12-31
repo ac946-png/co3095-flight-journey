@@ -4,10 +4,10 @@ import os
 import tempfile
 import unittest
 from datetime import date, datetime
+from unittest.mock import patch
 
 from models.passenger import Passenger
 from services.booking_service import BookingService
-
 
 class TestCreateBooking(unittest.TestCase):
 
@@ -73,9 +73,9 @@ class TestCreateBooking(unittest.TestCase):
 
         self.assertTrue(result["success"])
         self.assertEqual(result["booking"]["status"], "Pending")
-        self.assertTrue(
-            result["booking"]["booking_reference"].startswith("BK-")
-        )
+        reference = result["booking"]["booking_reference"]
+        self.assertEqual(len(reference), 6)
+        self.assertRegex(reference, r"^[A-HJ-NP-Z2-9]{6}$")
         self.assertEqual(result["booking"]["user_id"], "U1")
         self.assertEqual(result["booking"]["flight_id"], "F1")
 
@@ -177,6 +177,28 @@ class TestCreateBooking(unittest.TestCase):
 
         self.assertFalse(result["success"])
         self.assertEqual(self.read_json(self.bookings_path), [])
+
+    def test_regenerates_booking_reference_when_duplicate_exists(self):
+        self.save_json(
+            self.bookings_path,
+            [{"booking_reference": "AAAAAA"}]
+        )
+
+        generated_characters = list("AAAAAABBBBBB")
+
+        with patch(
+            "services.booking_service.secrets.choice",
+            side_effect=generated_characters
+        ):
+            result = self.service.create_booking(
+                "U1", "F1", [self.passenger], now=self.now
+            )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            result["booking"]["booking_reference"],
+            "BBBBBB"
+        )
 
 
 if __name__ == "__main__":
